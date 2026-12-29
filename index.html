@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Vendor GST Check</title>
+<h2>Vendor GST Check</h2>
+<textarea id="list" rows="8" cols="30" placeholder="Paste GST numbers, one per line"></textarea><br>
+<button id="start">Start</button> <button id="download">Download result</button>
+<p id="info"></p>
+<img id="img" alt="">
+<form id="form">
+  <input id="captcha" autocomplete="off" placeholder="Type captcha, press Enter">
+  <button>Check</button> <button type="button" id="skip">Skip</button>
+</form>
+<table border="1" cellpadding="4">
+  <thead><tr><th>GSTIN</th><th>Status</th><th>Legal Name</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<script>
+const $ = id => document.getElementById(id);
+let queue = [], done = [], sid = "", busy = false;
+try { done = JSON.parse(localStorage.getItem("done")) || []; } catch (e) {}
+
+function show() {
+  $("rows").textContent = "";
+  for (const r of done) {
+    const tr = $("rows").insertRow();
+    for (const v of r) tr.insertCell().textContent = v;
+  }
+}
+function add(row) {
+  done.push(row);
+  try { localStorage.setItem("done", JSON.stringify(done)); } catch (e) {}
+  show();
+}
+async function next() {
+  $("img").removeAttribute("src"); $("captcha").value = ""; sid = "";
+  if (!queue.length) { $("info").textContent = "Finished"; return; }
+  $("info").textContent = queue[0] + "  (" + queue.length + " left)";
+  try {
+    const d = await (await fetch("/api/v1/getCaptcha")).json();
+    if (d.error) throw new Error(d.error);
+    sid = d.sessionId; $("img").src = d.image; $("captcha").focus();
+  } catch (e) { $("info").textContent = e.message + ". Press Check to retry."; }
+}
+$("start").onclick = () => {
+  const all = $("list").value.split(/\s+/).map(x => x.toUpperCase()).filter(Boolean);
+  const checked = new Set(done.map(r => r[0]));
+  queue = [...new Set(all)].filter(g => !checked.has(g));
+  next();
+};
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  if (busy || !queue.length) return;
+  if (!sid) return next();
+  busy = true;
+  try {
+    const d = await (await fetch("/api/v1/getGSTDetails", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({sessionId: sid, GSTIN: queue[0], captcha: $("captcha").value.trim()})
+    })).json();
+    if (d.sts) { add([queue.shift(), d.sts, d.lgnm || ""]); await next(); }
+    else {
+      const why = d.error || d.errorCode || "No status";
+      await next();
+      $("info").textContent += " | Not checked: " + why + ". Try again or Skip.";
+    }
+  } catch (err) { $("info").textContent = "Error. Press Check to retry."; sid = ""; }
+  busy = false;
+};
+$("skip").onclick = () => { if (queue.length && !busy) { add([queue.shift(), "Skipped", ""]); next(); } };
+$("download").onclick = () => {
+  const csv = [["GSTIN", "GST_Status", "GST_Legal_Name"], ...done]
+    .map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], {type: "text/csv"}));
+  a.download = "gst_status.csv"; a.click();
+};
+show();
+</script>
